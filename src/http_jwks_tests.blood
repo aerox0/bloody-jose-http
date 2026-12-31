@@ -21,71 +21,220 @@ priv fn stub_jwks_route(
     )
 }
 
+priv fn stub_jwks_bytes_route(
+    url: str,
+    status: u16,
+    body: Vec<u8>,
+) -> http.StubRoute {
+    let headers: http.ClientHeaders = http.ClientHeaders.new()
+    http.StubRoute.ok(
+        .Get,
+        http.StubMatch.Url { url: url.clone() },
+        status,
+        headers,
+        body.clone(),
+    )
+}
+
 test "http_jwks_fetcher_https_only_status_size_timeout_and_headers" {
     let ok_url: str = "https://jwks.example.test/keys"
-    let err_url: str = "https://jwks.example.test/500"
+    let multi_cc_url: str = "https://jwks.example.test/multi-cc"
+    let exact_max_url: str = "https://jwks.example.test/exact-max"
+    let err500_url: str = "https://jwks.example.test/500"
+    let big_err500_url: str = "https://jwks.example.test/big-500"
+    let redir302_url: str = "https://jwks.example.test/302"
+    let created201_url: str = "https://jwks.example.test/201"
+    let bad_json_url: str = "https://jwks.example.test/bad-json"
+    let not_jwks_url: str = "https://jwks.example.test/not-jwks"
+    let bad_utf8_url: str = "https://jwks.example.test/bad-utf8"
     let timeout_url: str = "https://jwks.example.test/timeout"
+    let idle_timeout_url: str = "https://jwks.example.test/idle-timeout"
+    let tls_err_url: str = "https://jwks.example.test/tls-err"
+    let priv_addr_url: str = "https://jwks.example.test/priv-addr"
+    let bad_redir_url: str = "https://jwks.example.test/bad-redir"
     let http_url: str = "http://127.0.0.1:8080/keys"
     let big_url: str = "https://jwks.example.test/big"
 
     let big_body: str = " ".repeat(bloody_jose.MAX_JWKS_BYTES + 1u64)
+    let exact_body_prefix: str = "{\"keys\":[]}"
+    let exact_body: str = "${exact_body_prefix}${" ".repeat(bloody_jose.MAX_JWKS_BYTES - exact_body_prefix.len)}"
+    assert exact_body.len == bloody_jose.MAX_JWKS_BYTES
+
+    let bad_utf8_bytes: Vec<u8> = Vec.new<u8>()
+    bad_utf8_bytes.push(0xffu8)
+    bad_utf8_bytes.push(0xfeu8)
+
+    let multi_cc_headers: http.ClientHeaders = http.ClientHeaders.new()
+    multi_cc_headers.append_bytes("Cache-Control", std.bytes.of_str("public").view_of()) ?? ()
+    multi_cc_headers.append_bytes("Cache-Control", std.bytes.of_str("max-age=45").view_of()) ?? ()
+
+    let redir_headers: http.ClientHeaders = http.ClientHeaders.new()
+    redir_headers.set("Location", ok_url) ?? ()
+
     let cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
         .with_route(stub_jwks_route(ok_url, 200u16, "{\"keys\":[]}", .Some("max-age=120")))
-        .with_route(stub_jwks_route(err_url, 500u16, "error", .None))
+        .with_route(http.StubRoute.ok(
+            .Get,
+            http.StubMatch.Url { url: multi_cc_url.clone() },
+            200u16,
+            multi_cc_headers,
+            std.bytes.of_str("{\"keys\":[]}"),
+        ))
+        .with_route(stub_jwks_route(exact_max_url, 200u16, exact_body, .None))
+        .with_route(stub_jwks_route(err500_url, 500u16, "error", .None))
+        .with_route(stub_jwks_route(big_err500_url, 500u16, big_body, .None))
+        .with_route(http.StubRoute.ok(
+            .Get,
+            http.StubMatch.Url { url: redir302_url.clone() },
+            302u16,
+            redir_headers,
+            std.bytes.of_str(""),
+        ))
+        .with_route(stub_jwks_route(created201_url, 201u16, "{\"keys\":[]}", .None))
+        .with_route(stub_jwks_route(bad_json_url, 200u16, "{invalid-json", .None))
+        .with_route(stub_jwks_route(not_jwks_url, 200u16, "{\"hello\":\"world\"}", .None))
+        .with_route(stub_jwks_bytes_route(bad_utf8_url, 200u16, bad_utf8_bytes))
         .with_route(http.StubRoute.err(
             .Get,
             http.StubMatch.Url { url: timeout_url.clone() },
             .Timeout { phase: .Total },
+        ))
+        .with_route(http.StubRoute.err(
+            .Get,
+            http.StubMatch.Url { url: idle_timeout_url.clone() },
+            .Timeout { phase: .Idle },
+        ))
+        .with_route(http.StubRoute.err(
+            .Get,
+            http.StubMatch.Url { url: tls_err_url.clone() },
+            .Tls { kind: .BadCert, detail: "cert invalid" },
+        ))
+        .with_route(http.StubRoute.err(
+            .Get,
+            http.StubMatch.Url { url: priv_addr_url.clone() },
+            .PrivateAddress { host: "jwks.example.test", addr: "127.0.0.1" },
+        ))
+        .with_route(http.StubRoute.err(
+            .Get,
+            http.StubMatch.Url { url: bad_redir_url.clone() },
+            .TooManyRedirects { max: 0u8 },
         ))
         .with_route(stub_jwks_route(http_url, 200u16, "{\"keys\":[]}", .None))
         .with_route(stub_jwks_route(big_url, 200u16, big_body, .None))
 
     // Default allow_http: false rejects http:// without making a request.
     provide {
+        std.sys.Host,
         http.Client.Stub(cfg.clone()),
         HttpJwksFetcher(HttpJwksFetcherConfig.default()),
     } {
         let resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
             ok_url,
             2_000u64,
-            [("accept", "application/jwk-set+json")],
+            [("accept", "application/jwk-set+json"), ("User-Agent", "bloody-jose-test/1.0")],
         )?
         assert resp.status == 200u16
         assert resp.body == "{\"keys\":[]}"
         assert resp.cache_control == .Some("max-age=120")
 
+        // Multi-header Cache-Control joined per RFC 9110 §5.3.
+        let cc_resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
+            multi_cc_url,
+            2_000u64,
+            [],
+        )?
+        assert cc_resp.cache_control == .Some("public, max-age=45")
+
+        // Exact MAX_JWKS_BYTES succeeds on HTTP 200.
+        let exact_resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
+            exact_max_url,
+            2_000u64,
+            [],
+        )?
+        assert exact_resp.body.len == bloody_jose.MAX_JWKS_BYTES
+
+        let count_before_rejected: u64 = http.ClientStubCtrl.request_count()
         let http_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
             try bloody_jose.JwksFetcher.fetch_jwks(http_url, 2_000u64, [])
         match http_res {
             .Ok(_) => assert false,
             .Err(e) => assert e.code == .JwksInvalid,
         }
-        assert http.ClientStubCtrl.request_count() == 1u64
+        assert http.ClientStubCtrl.request_count() == count_before_rejected
 
-        let err_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
-            try bloody_jose.JwksFetcher.fetch_jwks(err_url, 2_000u64, [])
-        match err_res {
-            .Ok(_) => assert false,
-            .Err(e) => assert e.code == .JwksInvalid,
-        }
-
-        let timeout_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
-            try bloody_jose.JwksFetcher.fetch_jwks(timeout_url, 200u64, [])
-        match timeout_res {
+        // timeout_ms == 0 fails immediately with JwksTimeout without issuing HTTP request.
+        let t0_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(ok_url, 0u64, [])
+        match t0_res {
             .Ok(_) => assert false,
             .Err(e) => assert e.code == .JwksTimeout,
         }
+        assert http.ClientStubCtrl.request_count() == count_before_rejected
 
-        let big_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
-            try bloody_jose.JwksFetcher.fetch_jwks(big_url, 2_000u64, [])
-        match big_res {
+        // Non-200 responses (500, oversized 500 > MAX_JWKS_BYTES, 302 redirect with Location, 201)
+        // pass status through without buffering and RemoteJwkSet.reload returns ERR_JOSE_GENERIC.
+        for non200_url in [err500_url, big_err500_url, redir302_url, created201_url] {
+            let r: bloody_jose.RemoteJwkSet = bloody_jose.create_remote_jwk_set(
+                non200_url,
+                bloody_jose.RemoteJwkSetOptions.default(),
+            )
+            match try r.reload() {
+                .Ok(()) => assert false,
+                .Err(e) => assert e.code == .Generic,
+            }
+        }
+
+        // Invalid JSON syntax -> ERR_JOSE_GENERIC; valid JSON not JWKS -> ERR_JWKS_INVALID.
+        let r_bad_json: bloody_jose.RemoteJwkSet = bloody_jose.create_remote_jwk_set(
+            bad_json_url,
+            bloody_jose.RemoteJwkSetOptions.default(),
+        )
+        match try r_bad_json.reload() {
+            .Ok(()) => assert false,
+            .Err(e) => assert e.code == .Generic,
+        }
+
+        let r_not_jwks: bloody_jose.RemoteJwkSet = bloody_jose.create_remote_jwk_set(
+            not_jwks_url,
+            bloody_jose.RemoteJwkSetOptions.default(),
+        )
+        match try r_not_jwks.reload() {
+            .Ok(()) => assert false,
+            .Err(e) => assert e.code == .JwksInvalid,
+        }
+
+        // Invalid UTF-8 body -> ERR_JWKS_INVALID.
+        let utf8_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(bad_utf8_url, 2_000u64, [])
+        match utf8_res {
             .Ok(_) => assert false,
             .Err(e) => assert e.code == .JwksInvalid,
+        }
+
+        // Total & Idle timeouts -> ERR_JWKS_TIMEOUT.
+        for t_url in [timeout_url, idle_timeout_url] {
+            let timeout_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+                try bloody_jose.JwksFetcher.fetch_jwks(t_url, 200u64, [])
+            match timeout_res {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.code == .JwksTimeout,
+            }
+        }
+
+        // ClientError branches: TLS, PrivateAddress, TooManyRedirects, oversized HTTP 200 -> ERR_JWKS_INVALID.
+        for err_url in [tls_err_url, priv_addr_url, bad_redir_url, big_url] {
+            let err_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+                try bloody_jose.JwksFetcher.fetch_jwks(err_url, 2_000u64, [])
+            match err_res {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.code == .JwksInvalid,
+            }
         }
     }
 
     // Opt-in allow_http: true permits http:// URLs.
     provide {
+        std.sys.Host,
         http.Client.Stub(cfg),
         HttpJwksFetcher(HttpJwksFetcherConfig { allow_http: true }),
     } {

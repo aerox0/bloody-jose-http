@@ -11,8 +11,8 @@ Pure-Blood `JwksFetcher` provider for [`aerox0/bloody-jose`](https://github.com/
 Add `bloody_jose_http` (plus `bloody_jose`, `http`, `tls`, and a TLS provider such as `tls.awslc` or `tls.Unaudited`):
 
 ```sh
-blood pkg add github:aerox0/bloody-jose@v0.1.0 --name bloody_jose --caps Clock,Random
-blood pkg add github:aerox0/bloody-jose-http@v0.1.0 --name bloody_jose_http --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:aerox0/bloody-jose@v0.4.0 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-http@v0.2.0 --name bloody_jose_http --caps Clock,Fs,Net,Process,Random,Scheduler
 blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
 blood pkg add tls --caps Fs
 blood pkg add tls.awslc --allow-ffi --caps Fs,Random
