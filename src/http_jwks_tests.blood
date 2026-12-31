@@ -137,6 +137,12 @@ test "http_jwks_fetcher_https_only_status_size_timeout_and_headers" {
         assert resp.body == "{\"keys\":[]}"
         assert resp.cache_control == .Some("max-age=120")
 
+        // Verify custom request headers were actually forwarded to http.Client.
+        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert sent.len() == 1u64
+        assert sent[0u64].headers.get("accept") == .Some("application/jwk-set+json")
+        assert sent[0u64].headers.get("user-agent") == .Some("bloody-jose-test/1.0")
+
         // Multi-header Cache-Control joined per RFC 9110 §5.3.
         let cc_resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
             multi_cc_url,
@@ -145,18 +151,29 @@ test "http_jwks_fetcher_https_only_status_size_timeout_and_headers" {
         )?
         assert cc_resp.cache_control == .Some("public, max-age=45")
 
-        // Exact MAX_JWKS_BYTES succeeds on HTTP 200.
+        // Exact MAX_JWKS_BYTES succeeds across small streaming chunks (1 KiB) on HTTP 200.
+        http.ClientStubCtrl.set_chunk_size(1_024u64)
         let exact_resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
             exact_max_url,
             2_000u64,
             [],
         )?
         assert exact_resp.body.len == bloody_jose.MAX_JWKS_BYTES
+        assert http.ClientStubCtrl.open_body_count() == 0u64
 
         let count_before_rejected: u64 = http.ClientStubCtrl.request_count()
         let http_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
             try bloody_jose.JwksFetcher.fetch_jwks(http_url, 2_000u64, [])
         match http_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == .JwksInvalid,
+        }
+        assert http.ClientStubCtrl.request_count() == count_before_rejected
+
+        // Invalid CRLF header injection rejected without issuing HTTP request.
+        let crlf_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(ok_url, 2_000u64, [("X-Bad", "ok\r\nX-Injected: 1")])
+        match crlf_res {
             .Ok(_) => assert false,
             .Err(e) => assert e.code == .JwksInvalid,
         }
@@ -230,6 +247,9 @@ test "http_jwks_fetcher_https_only_status_size_timeout_and_headers" {
                 .Err(e) => assert e.code == .JwksInvalid,
             }
         }
+
+        // Every streaming open/read/non-200/oversized/error path must close its body handle cleanly.
+        assert http.ClientStubCtrl.open_body_count() == 0u64
     }
 
     // Opt-in allow_http: true permits http:// URLs.
