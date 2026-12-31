@@ -1,0 +1,19 @@
+Package {
+    name: "bloody_jose_http"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.1.0" }, caps: [.Clock, .Random] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    test_deps: [
+        Dep { name: "crypto", source: .Blood }
+    ]
+    grants: [
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,168 @@
+name: Release
+
+# Manual-only release workflow (owner-only).
+# Run from GitHub Actions -> Release -> Run workflow:
+#   - tag:           SemVer tag to create & publish (e.g. v0.1.0)
+#   - prerelease:    false (default) publishes a proper release; true marks it as pre-release.
+#   - draft:         false (default) publishes immediately; true creates a draft release.
+#   - release_notes: Optional extra release notes prepended above auto-generated notes.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as a pre-release (off = proper release)"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "Create GitHub Release as a draft"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Optional extra release notes prepended above auto-generated notes"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_LINUX_X86_64_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+  BLOOD_JOBS: "4"
+
+jobs:
+  publish-release:
+    name: Verify & Publish GitHub Release (${{ inputs.tag }})
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout bloody-jose-http
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid tag '$TAG' (expected SemVer tag like v0.1.0)"
+            exit 1
+          fi
+
+      - name: Cache Blood toolchain and package store
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-release-${{ hashFiles('package.lock', 'package.blood') }}
+          restore-keys: |
+            blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+          save-always: true
+
+      - name: Install and verify Blood 0.0.28 toolchain
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+            url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+            tmpdir="$(mktemp -d)"
+            trap 'rm -rf "$tmpdir"' EXIT
+            curl -fsSL "$url" -o "$tmpdir/$archive"
+            echo "${BLOOD_LINUX_X86_64_SHA256}  ${tmpdir}/${archive}" | sha256sum -c -
+            mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+            tar -xzf "$tmpdir/$archive" -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+            ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+            ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+            if [ -x "$HOME/.blood/toolchains/v${BLOOD_VERSION}/blood-dev" ]; then
+              ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+            fi
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch locked Blood packages and verify zero FFI in package.lock
+        run: |
+          blood pkg fetch
+          if [ -f package.lock ] && grep -iE 'allow_ffi|ffi' package.lock; then
+            echo "::error::package.lock must remain strictly FFI-free"
+            exit 1
+          fi
+
+      - name: Run Blood checks and unit tests
+        run: |
+          blood check
+          blood test
+
+      - name: Create annotated tag if needed
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists on origin; publishing release for existing tag."
+          else
+            git tag -a "$TAG" -m "Bloody JOSE HTTP ${TAG} (Blood ${BLOOD_VERSION})"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+          EXTRA_NOTES: ${{ inputs.release_notes }}
+        run: |
+          notes_file="$(mktemp)"
+          trap 'rm -f "$notes_file"' EXIT
+
+          if [ -n "$EXTRA_NOTES" ]; then
+            printf '%s\n\n' "$EXTRA_NOTES" >> "$notes_file"
+          fi
+
+          cat >> "$notes_file" <<EOF
+          ## Bloody JOSE HTTP ${TAG}
+
+          - **Blood toolchain:** \`${BLOOD_VERSION}\` (100% pure-Blood, zero FFI)
+          - **Companion for:** [\`aerox0/bloody-jose\`](https://github.com/aerox0/bloody-jose)
+
+          ### Install as a Blood Library
+
+          \`\`\`sh
+          blood pkg add github:${GITHUB_REPOSITORY}@${TAG} \\
+            --name bloody_jose_http \\
+            --caps Clock,Fs,Net,Process,Random,Scheduler
+          \`\`\`
+          EOF
+
+          args=(
+            release create "$TAG"
+            --title "Bloody JOSE HTTP ${TAG}"
+            --notes-file "$notes_file"
+            --generate-notes
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            args+=(--draft)
+          fi
+
+          gh "${args[@]}"

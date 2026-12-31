@@ -1,0 +1,94 @@
+name: CI
+
+# Manual-only CI (owner-only): never runs automatically on push or PR updates.
+# Unlock directly from inside any PR by adding the `run-ci` label (auto-removed
+# once started so re-running later is always one click), or trigger manually
+# from GitHub Actions -> CI -> Run workflow.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_LINUX_X86_64_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+  BLOOD_JOBS: "4"
+
+jobs:
+  check-and-test:
+    name: Blood check & unit tests
+    if: >-
+      github.actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.label.name == 'run-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Consume one-shot run-ci PR label
+        if: github.event_name == 'pull_request' && github.event.label.name == 'run-ci'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --remove-label "run-ci" || true
+
+      - name: Checkout bloody-jose-http
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain and package store
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock', 'package.blood', 'src/**/*.blood') }}
+          restore-keys: |
+            blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+          save-always: true
+
+      - name: Install and verify Blood 0.0.28 toolchain
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+            url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+            tmpdir="$(mktemp -d)"
+            trap 'rm -rf "$tmpdir"' EXIT
+            curl -fsSL "$url" -o "$tmpdir/$archive"
+            echo "${BLOOD_LINUX_X86_64_SHA256}  ${tmpdir}/${archive}" | sha256sum -c -
+            mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+            tar -xzf "$tmpdir/$archive" -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+            ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+            ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+            if [ -x "$HOME/.blood/toolchains/v${BLOOD_VERSION}/blood-dev" ]; then
+              ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+            fi
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
+      - name: Verify zero FFI in package.lock
+        run: |
+          if [ -f package.lock ] && grep -iE 'allow_ffi|ffi' package.lock; then
+            echo "::error::package.lock must remain strictly FFI-free"
+            exit 1
+          fi
+
+      - name: Blood package check
+        run: blood check
+
+      - name: Blood unit tests
+        run: blood test

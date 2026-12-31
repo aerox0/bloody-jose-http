@@ -1,0 +1,100 @@
+namespace bloody_jose_http
+
+priv fn stub_jwks_route(
+    url: str,
+    status: u16,
+    body: str,
+    cache_control: Option<str>,
+) -> http.StubRoute {
+    let headers: http.ClientHeaders = http.ClientHeaders.new()
+    headers.set("Content-Type", "application/jwk-set+json") ?? ()
+    match cache_control {
+        .Some(cc) => headers.set("Cache-Control", cc) ?? (),
+        .None => (),
+    }
+    http.StubRoute.ok(
+        .Get,
+        http.StubMatch.Url { url: url.clone() },
+        status,
+        headers,
+        std.bytes.of_str(body),
+    )
+}
+
+test "http_jwks_fetcher_https_only_status_size_timeout_and_headers" {
+    let ok_url: str = "https://jwks.example.test/keys"
+    let err_url: str = "https://jwks.example.test/500"
+    let timeout_url: str = "https://jwks.example.test/timeout"
+    let http_url: str = "http://127.0.0.1:8080/keys"
+    let big_url: str = "https://jwks.example.test/big"
+
+    let big_body: str = " ".repeat(bloody_jose.MAX_JWKS_BYTES + 1u64)
+    let cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+        .with_route(stub_jwks_route(ok_url, 200u16, "{\"keys\":[]}", .Some("max-age=120")))
+        .with_route(stub_jwks_route(err_url, 500u16, "error", .None))
+        .with_route(http.StubRoute.err(
+            .Get,
+            http.StubMatch.Url { url: timeout_url.clone() },
+            .Timeout { phase: .Total },
+        ))
+        .with_route(stub_jwks_route(http_url, 200u16, "{\"keys\":[]}", .None))
+        .with_route(stub_jwks_route(big_url, 200u16, big_body, .None))
+
+    // Default allow_http: false rejects http:// without making a request.
+    provide {
+        http.Client.Stub(cfg.clone()),
+        HttpJwksFetcher(HttpJwksFetcherConfig.default()),
+    } {
+        let resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
+            ok_url,
+            2_000u64,
+            [("accept", "application/jwk-set+json")],
+        )?
+        assert resp.status == 200u16
+        assert resp.body == "{\"keys\":[]}"
+        assert resp.cache_control == .Some("max-age=120")
+
+        let http_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(http_url, 2_000u64, [])
+        match http_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == .JwksInvalid,
+        }
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        let err_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(err_url, 2_000u64, [])
+        match err_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == .JwksInvalid,
+        }
+
+        let timeout_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(timeout_url, 200u64, [])
+        match timeout_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == .JwksTimeout,
+        }
+
+        let big_res: Result<bloody_jose.JwksFetchResponse, bloody_jose.JoseError> =
+            try bloody_jose.JwksFetcher.fetch_jwks(big_url, 2_000u64, [])
+        match big_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == .JwksInvalid,
+        }
+    }
+
+    // Opt-in allow_http: true permits http:// URLs.
+    provide {
+        http.Client.Stub(cfg),
+        HttpJwksFetcher(HttpJwksFetcherConfig { allow_http: true }),
+    } {
+        let resp: bloody_jose.JwksFetchResponse = bloody_jose.JwksFetcher.fetch_jwks(
+            http_url,
+            2_000u64,
+            [],
+        )?
+        assert resp.status == 200u16
+        assert resp.body == "{\"keys\":[]}"
+    }
+}

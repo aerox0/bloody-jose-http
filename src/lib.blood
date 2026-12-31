@@ -1,0 +1,144 @@
+namespace bloody_jose_http
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 0x41u8 && b <= 0x5au8 { b + 0x20u8 } else { b }
+}
+
+priv fn starts_with_ascii_ci(s: str, prefix: str) -> bool {
+    if s.len < prefix.len {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < prefix.len {
+        if ascii_lower_byte(s.byte(i)) != ascii_lower_byte(prefix.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn map_client_error(err: http.ClientError) -> bloody_jose.JoseError {
+    match err {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => bloody_jose.JoseError.new(
+                .JwksTimeout,
+                "JWKS HTTP request timed out",
+            ),
+            .Tls { .. } => bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS TLS handshake or certificate verification failed",
+            ),
+            .Insecure => bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS URL must use HTTPS",
+            ),
+            .InvalidUrl { .. } => bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "invalid JWKS URL",
+            ),
+            .TooManyRedirects { .. } | .Downgrade { .. } | .BadRedirect { .. } => {
+                bloody_jose.JoseError.new(.JwksInvalid, "JWKS HTTP redirect refused")
+            },
+            .PrivateAddress { .. } => bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS URL resolved to a disallowed private address",
+            ),
+            _ => bloody_jose.JoseError.new(.JwksInvalid, "JWKS HTTP request failed"),
+        },
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { .. } => bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS response body exceeds maximum allowed size",
+            ),
+            _ => bloody_jose.JoseError.new(.JwksInvalid, "invalid JWKS HTTP response"),
+        },
+    }
+}
+
+/// Configuration for `HttpJwksFetcher`. Defaults to HTTPS-only (`allow_http: false`).
+@derive(Copy)
+pub struct HttpJwksFetcherConfig {
+    pub allow_http: bool,
+}
+
+/// Returns the fail-closed default `HttpJwksFetcherConfig` (`allow_http: false`).
+pub fn HttpJwksFetcherConfig.default() -> HttpJwksFetcherConfig {
+    HttpJwksFetcherConfig { allow_http: false }
+}
+
+/// `bloody_jose.JwksFetcher` layer backed by Blood's `http.Client`.
+///
+/// Enforces HTTPS-only URLs unless `config.allow_http` is `true`, bounds response
+/// size to `bloody_jose.MAX_JWKS_BYTES`, requires HTTP 200 OK (no redirects),
+/// and maps request timeouts to `bloody_jose.JoseErrorCode.JwksTimeout`.
+pub layer HttpJwksFetcher(config: HttpJwksFetcherConfig): bloody_jose.JwksFetcher needs { http.Client } {
+    fn fetch_jwks(
+        url: str,
+        timeout_ms: u64,
+        headers: Vec<(str, str)>,
+    ) -> bloody_jose.JwksFetchResponse fails { bloody_jose.JoseError } {
+        let https: bool = starts_with_ascii_ci(url, "https://")
+        let http_ok: bool = config.allow_http && starts_with_ascii_ci(url, "http://")
+        if !https && !http_ok {
+            fail bloody_jose.JoseError.new(.JwksInvalid, "JWKS URL must use HTTPS")
+        }
+
+        let req: http.ClientRequest = http.ClientRequest.get(url)
+        let i: u64 = 0u64
+        while i < headers.len() {
+            let (name, value): (str, str) = headers[i]
+            req = try {
+                req.with_header(name, value)?
+            } catch {
+                _ => fail bloody_jose.JoseError.new(.JwksInvalid, "invalid JWKS request header"),
+            }
+            i += 1u64
+        }
+        let eff_timeout: u64 = if timeout_ms == 0u64 {
+            bloody_jose.DEFAULT_JWKS_TIMEOUT_MS
+        } else {
+            timeout_ms
+        }
+        let timeout: http.ClientTimeout = http.ClientTimeout {
+            connect_ms: eff_timeout,
+            headers_ms: eff_timeout,
+            total_ms: eff_timeout,
+            idle_ms: eff_timeout,
+        }
+        req = req
+            .with_timeout(timeout)
+            .with_max_response_bytes(bloody_jose.MAX_JWKS_BYTES)
+
+        let resp: http.ClientResponse = try {
+            http.Client.execute(req)?
+        } catch {
+            err => fail map_client_error(err),
+        }
+        if resp.status != 200u16 {
+            fail bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "Expected 200 OK from the JSON Web Key Set HTTP response",
+            )
+        }
+        if resp.body.len() > bloody_jose.MAX_JWKS_BYTES {
+            fail bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS response body exceeds maximum allowed size",
+            )
+        }
+        let body_str: str = match try std.bytes.to_str(resp.body.view_of()) {
+            .Ok(s) => s,
+            .Err(_) => fail bloody_jose.JoseError.new(
+                .JwksInvalid,
+                "JWKS HTTP response body is not valid UTF-8",
+            ),
+        }
+        let cache_control: Option<str> = resp.headers.get("cache-control")
+        bloody_jose.JwksFetchResponse {
+            status: resp.status,
+            body: body_str,
+            cache_control: cache_control,
+        }
+    }
+}
