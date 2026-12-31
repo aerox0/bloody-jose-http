@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "bloody_jose"
       url: "https://github.com/aerox0/bloody-jose.git"
-      version: "0.4.0"
-      ref: "refs/tags/v0.4.0"
-      commit: "1a4e6bda1d87ac7d7aa16aa595f61842ce5d9b78"
-      hash: "blake3:e0b00c377abe2498239eb7ceb54171bb0d56627c376cb940d0cc80fff1bc264c"
+      version: "0.4.1"
+      ref: "refs/tags/v0.4.1"
+      commit: "eaee7afcecffc398bfdf1551f20c5c36bd12c9ef"
+      hash: "blake3:b68bfb4982caeda53c039b81d02f03a2f1a701291020db9caa97b997fd3b9c94"
       deps: ["crypto"]
       caps: [.Clock, .Random]
     }
