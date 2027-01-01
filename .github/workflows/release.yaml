@@ -37,8 +37,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_VERSION: "0.0.28"
-  BLOOD_LINUX_X86_64_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+  BLOOD_VERSION: "0.0.29"
+  BLOOD_LINUX_X86_64_SHA256: "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
   BLOOD_JOBS: "4"
 
 jobs:
@@ -73,7 +73,7 @@ jobs:
             blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
           save-always: true
 
-      - name: Install and verify Blood 0.0.28 toolchain
+      - name: Install and verify Blood 0.0.29 toolchain
         run: |
           if ! command -v clang >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y clang lld
