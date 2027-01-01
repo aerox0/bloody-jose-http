@@ -1,6 +1,6 @@
 # Bloody JOSE HTTP
 
-Pure-Blood `JwksFetcher` provider for [`aerox0/bloody-jose`](https://github.com/aerox0/bloody-jose) backed by Blood `0.0.28`'s `http.Client`.
+Pure-Blood `JwksFetcher` provider for [`aerox0/bloody-jose`](https://github.com/aerox0/bloody-jose) backed by Blood `0.0.29`'s `http.Client`.
 
 - **100% pure Blood (`allow_ffi: false`)** — wraps `http.Client` and maps timeouts, status codes, size limits (`bloody_jose.MAX_JWKS_BYTES`), and `Cache-Control` headers for `bloody_jose.create_remote_jwk_set`.
 - **HTTPS-only by default** — `HttpJwksFetcherConfig.default()` sets `allow_http: false` and rejects `http://` URLs before issuing any network request (opt into `allow_http: true` only for local tests).
@@ -11,8 +11,8 @@ Pure-Blood `JwksFetcher` provider for [`aerox0/bloody-jose`](https://github.com/
 Add `bloody_jose_http` (plus `bloody_jose`, `http`, `tls`, and a TLS provider such as `tls.awslc` or `tls.Unaudited`):
 
 ```sh
-blood pkg add github:aerox0/bloody-jose@v0.4.0 --name bloody_jose --caps Clock,Random
-blood pkg add github:aerox0/bloody-jose-http@v0.2.0 --name bloody_jose_http --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:aerox0/bloody-jose@v0.5.0 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-http@v0.3.0 --name bloody_jose_http --caps Clock,Fs,Net,Process,Random,Scheduler
 blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
 blood pkg add tls --caps Fs
 blood pkg add tls.awslc --allow-ffi --caps Fs,Random
